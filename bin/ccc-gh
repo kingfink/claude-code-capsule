@@ -227,7 +227,7 @@ def main(argv=None):
         print(path)
         return 0
     except (ExportError, OSError, ValueError) as error:
-        print(f"capsule-github: {error}", file=sys.stderr)
+        print(f"ccc-gh: {error}", file=sys.stderr)
         return 1
 
 

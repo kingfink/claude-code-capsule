@@ -11,7 +11,7 @@ import tempfile
 import unittest
 
 
-SCRIPT = Path(__file__).resolve().parents[1] / "bin" / "capsule-github"
+SCRIPT = Path(__file__).resolve().parents[1] / "bin" / "ccc-gh"
 FAKE_GH = r'''
 import json
 import os
@@ -225,11 +225,11 @@ class GithubExportTests(unittest.TestCase):
         # Copy only tracked helpers; never source a user's local identity setup.
         helper_dir = self.root / "capsule" / "bin"
         helper_dir.mkdir(parents=True)
-        for name in ("ccc-identities.sh", "ccc-auto.sh", "capsule-github"):
+        for name in ("ccc-identities.sh", "ccc-auto.sh", "ccc-gh"):
             shutil.copy2(SCRIPT.parent / name, helper_dir / name)
         self.responses_file.write_text(json.dumps(self.responses))
         result = subprocess.run(
-            ["zsh", "-f", "-c", 'source capsule/bin/ccc-identities.sh; cd "project with spaces"; capsule-github get-issue --issue 12 --output -'],
+            ["zsh", "-f", "-c", 'source capsule/bin/ccc-identities.sh; cd "project with spaces"; ccc-gh get-issue --issue 12 --output -'],
             cwd=self.root, env=self.env, capture_output=True, text=True,
         )
         self.assertEqual(result.returncode, 0, result.stderr)

@@ -51,11 +51,11 @@ ccc-build() {
 }
 
 _ccc_identities_dir="${${(%):-%x}:A:h}"
-_ccc_github_helper="$_ccc_identities_dir/capsule-github"
+_ccc_gh_helper="$_ccc_identities_dir/ccc-gh"
 
 # Resolve the helper when sourced, before the user changes directories.
-capsule-github() {
-  command "$_ccc_github_helper" "$@"
+ccc-gh() {
+  command "$_ccc_gh_helper" "$@"
 }
 
 # Experimental auto mode (ccc-run-auto, ccc-auto-apply).

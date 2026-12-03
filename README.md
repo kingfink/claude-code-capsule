@@ -46,6 +46,37 @@ Supports `issue list`, `issue view`, `pr list`, and `pr view` with normal `gh` a
 
 JSON goes to Git-ignored `.capsule/github/OWNER/REPO/`. Give Claude the printed project-relative path; rerun to refresh. The `data` field contains gh's JSON, with `reviewComments` added for PR views. Each list command overwrites its previous snapshot, even with different filters; use `--output PATH` to keep several (`-` for stdout). Ordinary capsules only; auto mode excludes these snapshots.
 
+### Publish replies and descriptions
+
+Ask your agent to prepare a batch from the exported feedback. Stop the capsule, review every body, and keep it stopped until publishing finishes. On the host:
+
+```sh
+ccc-gh apply .capsule/github/replies.json --target https://github.com/OWNER/REPO/pull/456
+```
+
+Choose `--target` independently from the intended PR or issue in your browser, not from the batch or the agent's message. This pins the destination; stopping the capsule keeps the text from changing after review.
+
+One batch targets one PR or issue. The agent can use the snapshot's `source_url` for `target` and put Markdown directly in each `body`:
+
+```json
+{
+  "target": "https://github.com/OWNER/REPO/pull/456",
+  "actions": [
+    {"action": "comment", "body": "Addressed the review and added regression coverage."},
+    {"action": "reply", "comment_id": 789, "body": "Fixed this case in the latest commit."},
+    {"action": "description", "body": "Updated PR description.\n\nValidation: tests pass."}
+  ]
+}
+```
+
+- `comment` adds a PR or issue comment. Quote or link to a review summary or conversation comment when replying to it.
+- `reply` posts in an inline PR thread. Use the root comment's numeric `id` from `reviewComments`, or a reply's `in_reply_to_id`.
+- `description` replaces the entire PR or issue description.
+
+`apply` matches targets ignoring case and a trailing slash, and validates all actions before any `gh` call. Unknown fields, empty bodies, and invalid or mismatched targets fail locally. It publishes immediately with the host's `gh` credentials and prints each successful URL. Commit or push code separately.
+
+On failure, publishing stops without retries or rollback. Check GitHub—even the failed action may have been published—then prepare a batch with only the remaining actions. Rerunning the original can duplicate comments. There is no saved progress or automatic snapshot refresh.
+
 ## Auto mode (experimental)
 
 `ccc-run-auto` runs Claude in [auto mode](https://code.claude.com/docs/en/permission-modes) on a throwaway clone of the current repo and a throwaway copy of the identity, then hands the changes back as a patch for you to review and apply. It can reach only the Anthropic API, through a proxy that holds the API key. Rebuild with `ccc-build` if your image predates it.

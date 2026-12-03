@@ -33,7 +33,7 @@ ccc-build                            # rebuild (e.g. for a newer Claude Code) an
 
 ## GitHub context
 
-Run on the host from your project directory. Requires Python 3.9+ and an authenticated `gh`; re-source `bin/ccc-identities.sh` to enable `ccc-gh`.
+Run on the host from your project directory. Requires Python 3.9+ and an authenticated `gh`.
 
 ```sh
 ccc-gh list-issues                      # open issues; --state all includes closed

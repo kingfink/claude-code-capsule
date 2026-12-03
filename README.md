@@ -36,14 +36,15 @@ ccc-build                            # rebuild (e.g. for a newer Claude Code) an
 Run on the host from your project directory. Requires Python 3.9+ and an authenticated `gh`.
 
 ```sh
-ccc-gh list-issues                      # open issues; --state all includes closed
-ccc-gh get-issue --issue 123
-ccc-gh get-pr --pr https://github.com/acme/app/pull/456
+ccc-gh issue list --label bug --limit 100
+ccc-gh issue view 123
+ccc-gh pr list --state all
+ccc-gh pr view https://github.com/acme/app/pull/456
 ```
 
-JSON goes to Git-ignored `.capsule/github/HOST/OWNER/REPO/`. Give Claude the printed path; rerun to refresh. Individual exports include comments and PR reviews. No GitHub token is passed into the capsule.
+Supports `issue list`, `issue view`, `pr list`, and `pr view` with normal `gh` arguments. Lists keep gh's default limit of 30. JSON formatting is automatic; `pr view` also fetches inline comments and replies through `gh api`.
 
-Use `--repo OWNER/REPO` to override the current repo, or `--output PATH` for another destination (`-` for stdout). Ordinary capsules only; auto mode excludes these snapshots.
+JSON goes to Git-ignored `.capsule/github/HOST/OWNER/REPO/`. Give Claude the printed path; rerun to refresh. The `data` field contains gh's JSON, with `reviewComments` added for PR views. Use `--output PATH` for another destination (`-` for stdout). Ordinary capsules only; auto mode excludes these snapshots.
 
 ## Auto mode (experimental)
 

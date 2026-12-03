@@ -48,13 +48,15 @@ JSON goes to Git-ignored `.capsule/github/OWNER/REPO/`. Give Claude the printed 
 
 ### Publish replies and descriptions
 
-Ask your agent to address the exported feedback and prepare a JSON batch. Review the file, then publish it on the host:
+Ask your agent to address the exported feedback and prepare a JSON batch. Stop the capsule before reviewing the file, read the full bodies, and keep the capsule stopped until publishing finishes. Run this command on the host:
 
 ```sh
-ccc-gh apply .capsule/github/replies.json
+ccc-gh apply .capsule/github/replies.json --target https://github.com/OWNER/REPO/pull/456
 ```
 
-One file targets one PR or issue. Copy its full `source_url` from the snapshot into `target`; include the Markdown text directly in each `body`:
+Choose `--target` independently: copy the main PR or issue URL from your browser after opening the item you intend to answer. Do not copy that argument from the batch file or the agent's message. It pins the hostname, repository, resource type, and number; it does not approve the text. Stopping the capsule prevents the agent from changing that text between your review and publication.
+
+One file targets one PR or issue. The agent can use the snapshot's `source_url` for the batch's `target`; include the Markdown text directly in each `body`:
 
 ```json
 {
@@ -71,7 +73,7 @@ One file targets one PR or issue. Copy its full `source_url` from the snapshot i
 - `reply` posts in an existing inline PR thread. Use the root comment's numeric `id` from `reviewComments`; when responding to a reply, use its `in_reply_to_id` instead.
 - `description` replaces the entire PR description. Issues support only `comment`.
 
-`apply` validates the whole file locally before writing, rejects unknown fields and empty bodies, then publishes in order using the host's `gh` login for the target hostname. It prints each successful URL. Running the command publishes immediately; it does not commit or push code, refresh snapshots, or track progress.
+`apply` compares the batch target with `--target` locally before any `gh` call. Comparison ignores case and a trailing slash; mismatches and malformed targets fail without contacting GitHub. It validates the whole batch, rejects unknown fields and empty bodies, then publishes in order using the host's `gh` credentials for the independently chosen hostname. It prints each successful URL. Running the command publishes immediately without a confirmation prompt; it does not commit or push code, refresh snapshots, or track progress.
 
 On failure it stops without retrying or undoing earlier writes. Check GitHub and prepare a new batch containing only unpublished actions before trying again; even the failed action may have reached GitHub. Rerunning the original file can duplicate comments.
 

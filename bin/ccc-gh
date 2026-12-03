@@ -121,19 +121,25 @@ def write_snapshot(path, content):
             temporary.unlink(missing_ok=True)
 
 
-def apply_batch(filename):
-    batch = json.loads(Path(filename).expanduser().read_text(encoding="utf-8"))
-    if not isinstance(batch, dict) or set(batch) != {"target", "actions"}:
-        raise ExportError("batch must contain exactly target and actions")
-    target = batch["target"]
+def parse_target(target):
     match = re.fullmatch(
         r"https://[A-Za-z0-9][A-Za-z0-9.-]*/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(pull|issues)/([1-9][0-9]*)/?",
-        target,
+        target.lower(),
     ) if isinstance(target, str) else None
     if not match:
         raise ExportError("target must be a full HTTPS PR or issue URL without a query or fragment")
-    host, owner, repo = repo_location(target)
-    resource, number = match.groups()
+    return (*repo_location(target), *match.groups())
+
+
+def apply_batch(filename, expected_target):
+    destination = parse_target(expected_target)
+    batch = json.loads(Path(filename).expanduser().read_text(encoding="utf-8"))
+    if not isinstance(batch, dict) or set(batch) != {"target", "actions"}:
+        raise ExportError("batch must contain exactly target and actions")
+    # The host command chooses the destination; the shared batch cannot redirect it.
+    if parse_target(batch["target"]) != destination:
+        raise ExportError("batch target does not match --target; nothing was published")
+    host, owner, repo, resource, number = destination
     actions = batch["actions"]
     if not isinstance(actions, list) or not actions:
         raise ExportError("actions must be a nonempty list")
@@ -182,7 +188,7 @@ def apply_batch(filename):
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     parser = argparse.ArgumentParser(
-        usage="ccc-gh {issue,pr} {list,view} [gh arguments] [--output PATH]\n       ccc-gh apply FILE",
+        usage="ccc-gh {issue,pr} {list,view} [gh arguments] [--output PATH]\n       ccc-gh apply FILE --target URL",
         description="Export GitHub context, or publish a reviewed JSON batch with apply FILE.",
         add_help=False, allow_abbrev=False,
     )
@@ -203,7 +209,9 @@ def main(argv=None):
                 allow_abbrev=False,
             )
             apply_parser.add_argument("file", help="JSON file containing target and actions; see README for the format")
-            apply_batch(apply_parser.parse_args(argv[1:]).file)
+            apply_parser.add_argument("--target", required=True, help="PR or issue URL chosen independently on the host")
+            options = apply_parser.parse_args(argv[1:])
+            apply_batch(options.file, options.target)
             return 0
         pair = tuple(argv[:2])
         if pair not in FIELDS:

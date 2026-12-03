@@ -169,19 +169,41 @@ class GithubExportTests(unittest.TestCase):
         urls = [f"https://git.acme.test/acme/app/pull/14#result-{i}" for i in range(3)]
         self.responses.update(zip(endpoints, urls))
         self.env["GH_REPO"] = "wrong/repository"
-        filename = self.write_batch(actions, "https://git.acme.test/acme/app/pull/14")
+        filename = self.write_batch(actions, "HTTPS://Git.Acme.Test/Acme/App/PULL/14/")
         before = Path(filename).read_bytes()
-        result = self.run_cli("apply", filename)
+        result = self.run_cli("apply", filename, "--target", "https://git.acme.test/acme/app/pull/14")
         self.assertEqual(result.stdout.splitlines(), [f"{i}/3 {action['action']}: {url}" for i, (action, url) in enumerate(zip(actions, urls), 1)])
         for call, endpoint in zip(self.calls(), endpoints):
             self.assertEqual(call[:6], ["api", "--hostname", "git.acme.test", "--method", *endpoint.split()])
         self.assertEqual(Path(filename).read_bytes(), before)
 
         self.responses["POST repos/acme/app/issues/12/comments"] = self.issue["url"] + "#issuecomment-99"
-        self.run_cli("apply", self.write_batch([actions[0]], self.issue["url"]))
+        self.run_cli("apply", self.write_batch([actions[0]], self.issue["url"]), "--target", self.issue["url"].upper() + "/")
         self.assertEqual(self.calls()[-1][2:6], ["github.com", "--method", "POST", "repos/acme/app/issues/12/comments"])
         bodies = [json.loads(line) for line in (self.root / "bodies.jsonl").read_text().splitlines()]
         self.assertEqual(bodies, [{"body": action["body"]} for action in actions + [actions[0]]])
+
+    def test_apply_requires_matching_target_before_calling_gh(self):
+        actions = [{"action": "comment", "body": "Ready."}]
+        self.responses["POST repos/acme/app/issues/14/comments"] = self.pr["url"] + "#issuecomment-99"
+        self.env["GH_ENTERPRISE_TOKEN"] = "fake-enterprise-token"
+        self.env["GITHUB_ENTERPRISE_TOKEN"] = "another-fake-token"
+        filename = self.write_batch(actions)
+        result = self.run_cli("apply", filename, success=False)
+        self.assertIn("--target", result.stderr)
+        targets = [
+            "https://attacker.example/acme/app/pull/14",
+            "https://github.com/other/app/pull/14",
+            "https://github.com/acme/other/pull/14",
+            "https://github.com/acme/app/pull/15",
+            "https://github.com/acme/app/issues/14",
+        ]
+        for target in targets:
+            with self.subTest(target=target):
+                filename = self.write_batch(actions, target)
+                result = self.run_cli("apply", filename, "--target", self.pr["url"], success=False)
+                self.assertIn("batch target does not match --target", result.stderr)
+        self.assertEqual(self.calls(), [])
 
     def test_apply_validates_whole_batch_before_calling_gh(self):
         comment = {"action": "comment", "body": "Ready."}
@@ -194,19 +216,20 @@ class GithubExportTests(unittest.TestCase):
         ]
         for action in invalid_actions:
             with self.subTest(action=action):
-                result = self.run_cli("apply", self.write_batch([comment, action]), success=False)
+                result = self.run_cli("apply", self.write_batch([comment, action]), "--target", self.pr["url"], success=False)
                 self.assertIn("action 2:", result.stderr)
         for target in (None, "14", self.pr["url"] + "#discussion_r42", "https://github.com/acme/app/pull/0", "https://user@github.com/acme/app/pull/14", "https://github.com/acme/../pull/14"):
             with self.subTest(target=target):
-                self.run_cli("apply", self.write_batch([comment], target), success=False)
+                self.run_cli("apply", self.write_batch([comment], target), "--target", self.pr["url"], success=False)
+                self.run_cli("apply", self.write_batch([comment]), "--target", str(target), success=False)
         for action in ({"action": "reply", "body": "Hi", "comment_id": 42}, {"action": "description", "body": "Hi"}):
-            self.run_cli("apply", self.write_batch([comment, action], self.issue["url"]), success=False)
+            self.run_cli("apply", self.write_batch([comment, action], self.issue["url"]), "--target", self.issue["url"], success=False)
         filename = Path(self.write_batch([]))
         for batch in ("{", "[]", "{}", json.dumps({"target": self.pr["url"], "actions": []}), json.dumps({"target": self.pr["url"], "actions": {}})):
             filename.write_text(batch)
-            self.run_cli("apply", str(filename), success=False)
+            self.run_cli("apply", str(filename), "--target", self.pr["url"], success=False)
         self.run_cli("apply", success=False)
-        self.run_cli("apply", "missing.json", success=False)
+        self.run_cli("apply", "missing.json", "--target", self.pr["url"], success=False)
         self.assertEqual(self.calls(), [])
 
     def test_apply_stops_after_failure_without_retrying(self):
@@ -218,7 +241,7 @@ class GithubExportTests(unittest.TestCase):
         url = self.pr["url"] + "#issuecomment-99"
         self.responses["POST repos/acme/app/issues/14/comments"] = url
         self.env["CCC_GH_TEST_FAIL"] = "POST repos/acme/app/pulls/14/comments/42/replies"
-        result = self.run_cli("apply", self.write_batch(actions), success=False)
+        result = self.run_cli("apply", self.write_batch(actions), "--target", self.pr["url"], success=False)
         self.assertEqual(result.stdout, f"1/3 comment: {url}\n")
         self.assertIn("action 2 (reply) stopped: HTTP 403", result.stderr)
         self.assertIn("1 action(s) confirmed successful", result.stderr)

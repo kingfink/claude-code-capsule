@@ -93,8 +93,8 @@ class GithubExportTests(unittest.TestCase):
     def calls(self):
         return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
 
-    def default_path(self, filename, host="github.com", repo="acme/app"):
-        return self.project / ".capsule" / "github" / host / repo / filename
+    def default_path(self, filename, repo="acme/app"):
+        return self.project / ".capsule" / "github" / repo / filename
 
     def test_issue_list_forwards_filters_and_records_native_command(self):
         flags = ["--label", "bug", "--search", "error no:assignee", "--limit", "75", "--state", "all"]
@@ -122,7 +122,7 @@ class GithubExportTests(unittest.TestCase):
         self.responses["repo view"] = {"url": "https://git.acme.test/team/fork"}
         result = self.run_cli("issue", "list", "-Rgit.acme.test/team/fork")
         path = Path(result.stdout.strip())
-        self.assertEqual(path, self.default_path("issue-list.json", host="git.acme.test", repo="team/fork"))
+        self.assertEqual(path, self.default_path("issue-list.json", repo="team/fork"))
         self.assertEqual(json.loads(path.read_text())["data"], [])
         self.assertEqual(self.calls()[1], ["repo", "view", "git.acme.test/team/fork", "--json", "url"])
 
@@ -163,7 +163,7 @@ class GithubExportTests(unittest.TestCase):
         self.responses[endpoint] = [[]]
         result = self.run_cli("pr", "view", "feature-branch", "--repo=git.acme.test/team/fork")
         path = Path(result.stdout.strip())
-        self.assertEqual(path, self.default_path("pr-45.json", host="git.acme.test", repo="team/fork"))
+        self.assertEqual(path, self.default_path("pr-45.json", repo="team/fork"))
         native, api = self.calls()
         self.assertEqual(native[-1], "feature-branch")
         self.assertEqual(api[api.index("--hostname") + 1], "git.acme.test")

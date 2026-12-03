@@ -44,7 +44,7 @@ ccc-gh pr view https://github.com/acme/app/pull/456
 
 Supports `issue list`, `issue view`, `pr list`, and `pr view` with normal `gh` arguments. Lists keep gh's default limit of 30. JSON formatting is automatic; `pr view` also fetches inline comments and replies through `gh api`.
 
-JSON goes to Git-ignored `.capsule/github/HOST/OWNER/REPO/`. Give Claude the printed path; rerun to refresh. The `data` field contains gh's JSON, with `reviewComments` added for PR views. Use `--output PATH` for another destination (`-` for stdout). Ordinary capsules only; auto mode excludes these snapshots.
+JSON goes to Git-ignored `.capsule/github/OWNER/REPO/`. Give Claude the printed path; rerun to refresh. The `data` field contains gh's JSON, with `reviewComments` added for PR views. Use `--output PATH` for another destination (`-` for stdout). Ordinary capsules only; auto mode excludes these snapshots.
 
 ## Auto mode (experimental)
 

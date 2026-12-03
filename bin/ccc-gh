@@ -82,9 +82,8 @@ def snapshot(pair, options, forwarded):
             raise ExportError("gh did not return an item with a positive number")
         source_url = data.get("url")
         filename = f"{resource}-{data['number']}.json"
-    location = repo_location(source_url)
+    host, owner, repo = repo_location(source_url)
     if pair == ("pr", "view"):
-        host, owner, repo = location
         pages = gh_json(
             "api", "--hostname", host, "--method", "GET", "--paginate", "--slurp",
             f"repos/{owner}/{repo}/pulls/{data['number']}/comments?per_page=100",
@@ -101,7 +100,7 @@ def snapshot(pair, options, forwarded):
         "source_url": source_url,
         "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "data": data,
-    }, Path(*location) / filename
+    }, Path(owner, repo) / filename
 
 
 def write_snapshot(path, content):

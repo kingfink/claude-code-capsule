@@ -33,7 +33,7 @@ ccc-build                            # rebuild (e.g. for a newer Claude Code) an
 
 ## GitHub context
 
-Run on the host from your project directory. Requires Python 3.9+ and an authenticated `gh`.
+Run on the host from your project directory. Requires Python 3.9+ and an authenticated `gh` 2.48+.
 
 ```sh
 ccc-gh issue list --label bug --limit 100
@@ -42,9 +42,9 @@ ccc-gh pr list --state all
 ccc-gh pr view 456                       # number or URL; omit for current branch
 ```
 
-Supports `issue list`, `issue view`, `pr list`, and `pr view` with normal `gh` arguments. Lists keep gh's default limit of 30. JSON formatting is automatic; `pr view` also fetches inline comments and replies through `gh api`.
+Supports `issue list`, `issue view`, `pr list`, and `pr view` with normal `gh` arguments. Lists keep gh's default limit of 30. JSON formatting is automatic; `pr view` also fetches inline comments and replies through `gh api`. For leading-dash searches, use `--search=-draft:true`.
 
-JSON goes to Git-ignored `.capsule/github/OWNER/REPO/`. Give Claude the printed path; rerun to refresh. The `data` field contains gh's JSON, with `reviewComments` added for PR views. Use `--output PATH` for another destination (`-` for stdout). Ordinary capsules only; auto mode excludes these snapshots.
+JSON goes to Git-ignored `.capsule/github/OWNER/REPO/`. Give Claude the printed project-relative path; rerun to refresh. The `data` field contains gh's JSON, with `reviewComments` added for PR views. Each list command overwrites its previous snapshot, even with different filters; use `--output PATH` to keep several (`-` for stdout). Ordinary capsules only; auto mode excludes these snapshots.
 
 ## Auto mode (experimental)
 

@@ -33,7 +33,11 @@ if key == os.environ.get("CCC_GH_TEST_FAIL"):
     print(json.dumps([[{"body": "partial page"}]]))
     print("HTTP 403: request failed", file=sys.stderr)
     sys.exit(1)
-print(json.dumps(json.loads((root / "responses.json").read_text())[key]))
+response = json.loads((root / "responses.json").read_text())[key]
+if key == "repo view":
+    # Like gh repo view, use its positional selector, not GH_REPO.
+    response = response[args[2] if len(args) == 5 else ""]
+print(json.dumps(response))
 '''
 
 
@@ -52,11 +56,12 @@ class GithubExportTests(unittest.TestCase):
             "PATH": str(self.root) + os.pathsep + os.environ.get("PATH", ""),
             "CCC_GH_TEST_ROOT": str(self.root),
         }
+        self.env.pop("GH_REPO", None)
         self.issue = {"number": 12, "url": "https://github.com/acme/app/issues/12", "body": "Issue details", "comments": [{"body": "Discussion"}]}
         self.pr = {"number": 14, "url": "https://github.com/acme/app/pull/14", "body": "PR details", "comments": [{"body": "Discussion"}], "reviews": [{"state": "CHANGES_REQUESTED"}]}
         self.pages = [[{"id": 1, "path": "app.py", "line": 7, "body": "Fix this"}], [{"id": 2, "in_reply_to_id": 1, "body": "Reply"}]]
         self.responses = {
-            "repo view": {"url": "https://github.com/acme/app"},
+            "repo view": {"": {"url": "https://github.com/acme/app"}},
             "issue list": [self.issue], "issue view": self.issue,
             "pr list": [self.pr], "pr view": self.pr, "api": self.pages,
         }
@@ -87,8 +92,9 @@ class GithubExportTests(unittest.TestCase):
         ]
         for args, filename, expected in cases:
             with self.subTest(command=args[:2]):
-                path = Path(self.run_cli(*args).stdout.strip())
-                self.assertEqual(path, self.project / ".capsule/github/acme/app" / filename)
+                printed = Path(self.run_cli(*args).stdout.strip())
+                path = self.project / printed
+                self.assertEqual(printed, Path(".capsule/github/acme/app") / filename)
                 self.assertEqual(json.loads(path.read_text())["data"], expected)
         self.assertEqual(self.calls()[0][-4:], ["--label", "bug", "--limit", "75"])
         self.assertTrue(path.stat().st_mode & stat.S_IROTH)
@@ -96,23 +102,34 @@ class GithubExportTests(unittest.TestCase):
 
     def test_repo_selection_and_output_overrides(self):
         self.responses["pr list"] = []
-        self.responses["repo view"] = {"url": "https://git.acme.test/team/fork"}
+        self.env["GH_REPO"] = "git.acme.test/team/from-env"
+        self.responses["repo view"].update({
+            "git.acme.test/team/from-env": {"url": "https://git.acme.test/team/from-env"},
+            "git.acme.test/team/fork": {"url": "https://git.acme.test/team/fork"},
+        })
+        result = self.run_cli("pr", "list")
+        snapshot = json.loads((self.project / result.stdout.strip()).read_text())
+        self.assertEqual(snapshot["source_url"], "https://git.acme.test/team/from-env")
+        self.assertEqual(result.stdout.strip(), ".capsule/github/team/from-env/pr-list.json")
+
         result = self.run_cli("pr", "list", "-dRgit.acme.test/team/fork", "--output", "-")
         self.assertEqual(json.loads(result.stdout)["data"], [])
-        self.assertEqual(self.calls()[1], ["repo", "view", "git.acme.test/team/fork", "--json", "url"])
+        self.assertEqual(json.loads(result.stdout)["source_url"], "https://git.acme.test/team/fork")
 
         self.pr.update(url="https://git.acme.test/team/fork/pull/45", number=45)
         result = self.run_cli("pr", "view", "feature-branch", "--repo", "git.acme.test/team/fork", "--output", "context files/pr.json")
         path = self.project / "context files/pr.json"
-        self.assertEqual(Path(result.stdout.strip()), path)
+        self.assertEqual(Path(result.stdout.strip()), Path("context files/pr.json"))
         self.assertEqual(json.loads(path.read_text())["data"]["number"], 45)
         api = self.calls()[-1]
         self.assertEqual(api[api.index("--hostname") + 1], "git.acme.test")
         self.assertEqual(api[-1], "repos/team/fork/pulls/45/comments?per_page=100")
-        self.assertFalse((self.project / ".capsule").exists())
+        outside = self.root / "outside.json"
+        result = self.run_cli("issue", "view", "12", "--output", str(outside))
+        self.assertEqual(Path(result.stdout.strip()), outside)
 
     def test_failed_refresh_preserves_previous_snapshot(self):
-        path = Path(self.run_cli("pr", "view", "14").stdout.strip())
+        path = self.project / self.run_cli("pr", "view", "14").stdout.strip()
         before = path.read_bytes()
         self.env["CCC_GH_TEST_FAIL"] = "api"
         result = self.run_cli("pr", "view", "14", success=False)

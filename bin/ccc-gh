@@ -73,7 +73,8 @@ def snapshot(pair, options, forwarded):
         if not isinstance(data, list):
             raise ExportError("gh did not return a list")
         # Resolve even empty lists without interpreting --repo ourselves.
-        selector = [options.repo] if options.repo else []
+        repo = options.repo or os.environ.get("GH_REPO")
+        selector = [repo] if repo else []
         info = gh_json("repo", "view", *selector, "--json", "url")
         source_url = info.get("url") if isinstance(info, dict) else None
         filename = f"{resource}-list.json"
@@ -164,7 +165,9 @@ def main(argv=None):
                 ignore.write_text("*\n", encoding="utf-8")
             path = directory / relative_path
         write_snapshot(path, content)
-        print(path)
+        # Relative paths also work at the capsule's different mount point.
+        display_path = Path(os.path.relpath(path))
+        print(path if display_path.parts[0] == ".." else display_path)
         return 0
     except (ExportError, OSError, ValueError) as error:
         print(f"ccc-gh: {error}", file=sys.stderr)

@@ -39,7 +39,7 @@ Run on the host from your project directory. Requires Python 3.9+ and an authent
 ccc-gh issue list --label bug --limit 100
 ccc-gh issue view 123
 ccc-gh pr list --state all
-ccc-gh pr view https://github.com/acme/app/pull/456
+ccc-gh pr view 456                       # number or URL; omit for current branch
 ```
 
 Supports `issue list`, `issue view`, `pr list`, and `pr view` with normal `gh` arguments. Lists keep gh's default limit of 30. JSON formatting is automatic; `pr view` also fetches inline comments and replies through `gh api`.

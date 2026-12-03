@@ -6,6 +6,18 @@ on:
   pull_request:
 
 jobs:
+  github-context:
+    runs-on: ubuntu-24.04  # Python 3.9 builds are unavailable for Ubuntu 26.04.
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.9'
+      - name: Install zsh
+        run: sudo apt-get update && sudo apt-get install -y zsh
+      - name: GitHub exporter tests (no credentials or network)
+        run: python3 -m unittest discover -s test -p 'test_*.py' -v
+
   auto-mode:
     runs-on: ubuntu-latest
     timeout-minutes: 20

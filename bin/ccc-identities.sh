@@ -51,6 +51,12 @@ ccc-build() {
 }
 
 _ccc_identities_dir="${${(%):-%x}:A:h}"
+_ccc_gh_helper="$_ccc_identities_dir/ccc-gh"
+
+# Resolve the helper when sourced, before the user changes directories.
+ccc-gh() {
+  command "$_ccc_gh_helper" "$@"
+}
 
 # Experimental auto mode (ccc-run-auto, ccc-auto-apply).
 source "$_ccc_identities_dir/ccc-auto.sh"

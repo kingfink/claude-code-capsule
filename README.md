@@ -31,6 +31,21 @@ ccc-build                            # rebuild (e.g. for a newer Claude Code) an
 - **Env file:** plain `KEY=value` lines (quotes are literal, no `export` or `$VAR`). A bare `KEY` passes the host's value through. For `gh` and HTTPS pushes, set `GH_TOKEN` and `GIT_AUTHOR_*`/`GIT_COMMITTER_*` there.
 - **Tools:** `~/.claude/bin` (on `PATH`) and `XDG_CONFIG_HOME` live in the identity volume. `setup/<name>.sh` (gitignored; start from `setup/example.sh.example`) runs at every launch, so keep it idempotent.
 
+## GitHub context
+
+Run on the host from your project directory. Requires Python 3.9+ and an authenticated `gh` 2.48+.
+
+```sh
+ccc-gh issue list --label bug --limit 100
+ccc-gh issue view 123
+ccc-gh pr list --state all
+ccc-gh pr view 456                       # number or URL; omit for current branch
+```
+
+Supports `issue list`, `issue view`, `pr list`, and `pr view` with normal `gh` arguments. Lists keep gh's default limit of 30. JSON formatting is automatic; `pr view` also fetches inline comments and replies through `gh api`. For leading-dash searches, use `--search=-draft:true`.
+
+JSON goes to Git-ignored `.capsule/github/OWNER/REPO/`. Give Claude the printed project-relative path; rerun to refresh. The `data` field contains gh's JSON, with `reviewComments` added for PR views. Each list command overwrites its previous snapshot, even with different filters; use `--output PATH` to keep several (`-` for stdout). Ordinary capsules only; auto mode excludes these snapshots.
+
 ## Auto mode (experimental)
 
 `ccc-run-auto` runs Claude in [auto mode](https://code.claude.com/docs/en/permission-modes) on a throwaway clone of the current repo and a throwaway copy of the identity, then hands the changes back as a patch for you to review and apply. It can reach only the Anthropic API, through a proxy that holds the API key. Rebuild with `ccc-build` if your image predates it.

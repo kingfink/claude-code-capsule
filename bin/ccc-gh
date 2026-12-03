@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""Save approved gh commands as local JSON, adding inline comments to PR views."""
+
+import argparse
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+from urllib.parse import urlsplit
+
+
+COMMON = "number,url,title,body,state,author,assignees,labels,milestone,createdAt,updatedAt"
+FIELDS = {
+    ("issue", "list"): COMMON,
+    ("issue", "view"): COMMON + ",comments,closedAt,stateReason",
+    ("pr", "list"): COMMON + ",isDraft,baseRefName,headRefName",
+    ("pr", "view"): COMMON + ",isDraft,baseRefName,headRefName,baseRefOid,headRefOid,comments,reviews,reviewDecision,mergedAt,mergeable,statusCheckRollup",
+}
+
+
+class ExportError(Exception):
+    pass
+
+
+def gh(*args):
+    try:
+        result = subprocess.run(
+            ["gh", *args], stdin=subprocess.DEVNULL, capture_output=True,
+            text=True, encoding="utf-8",
+            env={**os.environ, "GH_PROMPT_DISABLED": "1", "GH_PAGER": "cat"},
+        )
+    except FileNotFoundError:
+        raise ExportError("install GitHub CLI (gh) and run gh auth login on the host") from None
+    if result.returncode:
+        raise ExportError(result.stderr.strip() or f"gh exited with status {result.returncode}")
+    return result.stdout
+
+
+def gh_json(*args):
+    try:
+        return json.loads(gh(*args))
+    except json.JSONDecodeError:
+        raise ExportError("gh returned invalid JSON; no snapshot was saved") from None
+
+
+def repo_location(source_url):
+    # Parse gh's resolved URL, never the user's URL, branch, or repo arguments.
+    if not isinstance(source_url, str):
+        raise ExportError("gh did not return a source URL")
+    url = urlsplit(source_url)
+    parts = url.path.strip("/").split("/")
+    location = [url.hostname or "", *parts[:2]]
+    if url.scheme != "https" or len(location) != 3 or any(
+        not re.fullmatch(r"[A-Za-z0-9_.-]+", part) or part in (".", "..") for part in location
+    ):
+        raise ExportError("gh returned an invalid repository URL")
+    return tuple(part.lower() for part in location)
+
+
+def snapshot(pair, options, forwarded):
+    # gh owns argument validation, repository selection, filtering, and limits.
+    command = [*pair, "--json", FIELDS[pair]]
+    if options.repo:
+        command.extend(["--repo", options.repo])
+    command.extend(forwarded)
+    data = gh_json(*command)
+    resource, action = pair
+    if action == "list":
+        if not isinstance(data, list):
+            raise ExportError("gh did not return a list")
+        # Resolve even empty lists without interpreting --repo ourselves.
+        repo = options.repo or os.environ.get("GH_REPO")
+        selector = [repo] if repo else []
+        info = gh_json("repo", "view", *selector, "--json", "url")
+        source_url = info.get("url") if isinstance(info, dict) else None
+        filename = f"{resource}-list.json"
+    else:
+        if not isinstance(data, dict) or type(data.get("number")) is not int or data["number"] < 1:
+            raise ExportError("gh did not return an item with a positive number")
+        source_url = data.get("url")
+        filename = f"{resource}-{data['number']}.json"
+    host, owner, repo = repo_location(source_url)
+    if pair == ("pr", "view"):
+        pages = gh_json(
+            "api", "--hostname", host, "--method", "GET", "--paginate", "--slurp",
+            f"repos/{owner}/{repo}/pulls/{data['number']}/comments?per_page=100",
+        )
+        if not isinstance(pages, list) or any(
+            not isinstance(page, list) or any(not isinstance(item, dict) for item in page)
+            for page in pages
+        ):
+            raise ExportError("gh api did not return paginated comment arrays")
+        data["reviewComments"] = [comment for page in pages for comment in page]
+    return {
+        "schema_version": 2,
+        "command": ["gh", *command],
+        "source_url": source_url,
+        "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "data": data,
+    }, Path(owner, repo) / filename
+
+
+def write_snapshot(path, content):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        # Same-directory rename preserves the previous snapshot on failure.
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, prefix=".snapshot-", delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(content)
+            # The capsule's node user can have a different UID from the host.
+            os.fchmod(stream.fileno(), 0o644)
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    parser = argparse.ArgumentParser(
+        usage="ccc-gh {issue,pr} {list,view} [gh arguments] [--output PATH]",
+        description="Save gh JSON in .capsule/github/. PR views also include inline review comments.",
+        add_help=False, allow_abbrev=False,
+    )
+    parser.add_argument("--output", help="write to PATH, or - for stdout")
+    parser.add_argument("-R", "--repo", help="passed to gh; defaults to gh's current repo")
+    # Recognize gh's boolean -d so a combined -dRrepo still yields the repo.
+    parser.add_argument("-d", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("-h", "--help", action="store_true", help="show wrapper or gh command help")
+    for flags in (("--json",), ("-q", "--jq"), ("-t", "--template")):
+        parser.add_argument(*flags, help=argparse.SUPPRESS)
+    if not argv or argv[0] in ("-h", "--help"):
+        parser.print_help()
+        return 0
+    try:
+        pair = tuple(argv[:2])
+        if pair not in FIELDS:
+            raise ExportError("supported commands: issue list, issue view, pr list, pr view")
+        options, forwarded = parser.parse_known_args(argv[2:])
+        if options.d:
+            forwarded.insert(0, "-d")
+        if options.help:
+            print(gh(*pair, "--help"), end="")
+            print("\nccc-gh also accepts --output PATH (- for stdout); JSON formatting is automatic.")
+            return 0
+        if any(value is not None for value in (options.json, options.jq, options.template)):
+            raise ExportError("ccc-gh controls JSON output; --json, --jq, and --template are not supported")
+        data, relative_path = snapshot(pair, options, forwarded)
+        content = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+        if options.output == "-":
+            sys.stdout.write(content)
+            return 0
+        if options.output:
+            path = Path(options.output).expanduser().absolute()
+        else:
+            directory = Path.cwd() / ".capsule" / "github"
+            directory.mkdir(parents=True, exist_ok=True)
+            ignore = directory / ".gitignore"
+            if not ignore.exists():
+                ignore.write_text("*\n", encoding="utf-8")
+            path = directory / relative_path
+        write_snapshot(path, content)
+        # Relative paths also work at the capsule's different mount point.
+        display_path = Path(os.path.relpath(path))
+        print(path if display_path.parts[0] == ".." else display_path)
+        return 0
+    except (ExportError, OSError, ValueError) as error:
+        print(f"ccc-gh: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

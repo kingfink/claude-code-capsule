@@ -48,15 +48,15 @@ JSON goes to Git-ignored `.capsule/github/OWNER/REPO/`. Give Claude the printed 
 
 ### Publish replies and descriptions
 
-Ask your agent to address the exported feedback and prepare a JSON batch. Stop the capsule before reviewing the file, read the full bodies, and keep the capsule stopped until publishing finishes. Run this command on the host:
+Ask your agent to prepare a batch from the exported feedback. Stop the capsule, review every body, and keep it stopped until publishing finishes. On the host:
 
 ```sh
 ccc-gh apply .capsule/github/replies.json --target https://github.com/OWNER/REPO/pull/456
 ```
 
-Choose `--target` independently: copy the main PR or issue URL from your browser after opening the item you intend to answer. Do not copy that argument from the batch file or the agent's message. It pins the hostname, repository, resource type, and number; it does not approve the text. Stopping the capsule prevents the agent from changing that text between your review and publication.
+Choose `--target` independently from the intended PR or issue in your browser, not from the batch or the agent's message. This pins the destination; stopping the capsule keeps the text from changing after review.
 
-One file targets one PR or issue. The agent can use the snapshot's `source_url` for the batch's `target`; include the Markdown text directly in each `body`:
+One batch targets one PR or issue. The agent can use the snapshot's `source_url` for `target` and put Markdown directly in each `body`:
 
 ```json
 {
@@ -69,13 +69,13 @@ One file targets one PR or issue. The agent can use the snapshot's `source_url` 
 }
 ```
 
-- `comment` adds a top-level PR or issue comment. To respond to a review summary or conversation comment, quote or link to it in the body.
-- `reply` posts in an existing inline PR thread. Use the root comment's numeric `id` from `reviewComments`; when responding to a reply, use its `in_reply_to_id` instead.
-- `description` replaces the entire PR description. Issues support only `comment`.
+- `comment` adds a PR or issue comment. Quote or link to a review summary or conversation comment when replying to it.
+- `reply` posts in an inline PR thread. Use the root comment's numeric `id` from `reviewComments`, or a reply's `in_reply_to_id`.
+- `description` replaces the entire PR or issue description.
 
-`apply` compares the batch target with `--target` locally before any `gh` call. Comparison ignores case and a trailing slash; mismatches and malformed targets fail without contacting GitHub. It validates the whole batch, rejects unknown fields and empty bodies, then publishes in order using the host's `gh` credentials for the independently chosen hostname. It prints each successful URL. Running the command publishes immediately without a confirmation prompt; it does not commit or push code, refresh snapshots, or track progress.
+`apply` matches targets ignoring case and a trailing slash, and validates all actions before any `gh` call. Unknown fields, empty bodies, and invalid or mismatched targets fail locally. It publishes immediately with the host's `gh` credentials and prints each successful URL. Commit or push code separately.
 
-On failure it stops without retrying or undoing earlier writes. Check GitHub and prepare a new batch containing only unpublished actions before trying again; even the failed action may have reached GitHub. Rerunning the original file can duplicate comments.
+On failure, publishing stops without retries or rollback. Check GitHub—even the failed action may have been published—then prepare a batch with only the remaining actions. Rerunning the original can duplicate comments. There is no saved progress or automatic snapshot refresh.
 
 ## Auto mode (experimental)
 

@@ -154,7 +154,7 @@ class GithubExportTests(unittest.TestCase):
         filename.write_text(json.dumps({"target": target, "actions": actions}), encoding="utf-8")
         return str(filename)
 
-    def test_apply_publishes_all_actions_and_issue_comments(self):
+    def test_apply_publishes_pr_and_issue_actions(self):
         body = '@reviewer\nFixed "quotes", `code`, $HOME, $(example), and café.\n'
         actions = [
             {"action": "comment", "body": body},
@@ -178,10 +178,14 @@ class GithubExportTests(unittest.TestCase):
         self.assertEqual(Path(filename).read_bytes(), before)
 
         self.responses["POST repos/acme/app/issues/12/comments"] = self.issue["url"] + "#issuecomment-99"
-        self.run_cli("apply", self.write_batch([actions[0]], self.issue["url"]), "--target", self.issue["url"].upper() + "/")
-        self.assertEqual(self.calls()[-1][2:6], ["github.com", "--method", "POST", "repos/acme/app/issues/12/comments"])
+        self.responses["PATCH repos/acme/app/issues/12"] = self.issue["url"]
+        issue_actions = [actions[0], {"action": "description", "body": "Updated issue description."}]
+        result = self.run_cli("apply", self.write_batch(issue_actions, self.issue["url"]), "--target", self.issue["url"].upper() + "/")
+        self.assertEqual(result.stdout.splitlines()[-1], f"2/2 description: {self.issue['url']}")
+        self.assertEqual(self.calls()[-2][2:6], ["github.com", "--method", "POST", "repos/acme/app/issues/12/comments"])
+        self.assertEqual(self.calls()[-1][2:6], ["github.com", "--method", "PATCH", "repos/acme/app/issues/12"])
         bodies = [json.loads(line) for line in (self.root / "bodies.jsonl").read_text().splitlines()]
-        self.assertEqual(bodies, [{"body": action["body"]} for action in actions + [actions[0]]])
+        self.assertEqual(bodies, [{"body": action["body"]} for action in actions + issue_actions])
 
     def test_apply_requires_matching_target_before_calling_gh(self):
         actions = [{"action": "comment", "body": "Ready."}]
@@ -222,8 +226,8 @@ class GithubExportTests(unittest.TestCase):
             with self.subTest(target=target):
                 self.run_cli("apply", self.write_batch([comment], target), "--target", self.pr["url"], success=False)
                 self.run_cli("apply", self.write_batch([comment]), "--target", str(target), success=False)
-        for action in ({"action": "reply", "body": "Hi", "comment_id": 42}, {"action": "description", "body": "Hi"}):
-            self.run_cli("apply", self.write_batch([comment, action], self.issue["url"]), "--target", self.issue["url"], success=False)
+        reply = {"action": "reply", "body": "Hi", "comment_id": 42}
+        self.run_cli("apply", self.write_batch([comment, reply], self.issue["url"]), "--target", self.issue["url"], success=False)
         filename = Path(self.write_batch([]))
         for batch in ("{", "[]", "{}", json.dumps({"target": self.pr["url"], "actions": []}), json.dumps({"target": self.pr["url"], "actions": {}})):
             filename.write_text(batch)

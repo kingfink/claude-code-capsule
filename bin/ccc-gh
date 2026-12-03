@@ -154,7 +154,7 @@ def apply_batch(filename, expected_target):
         body = action["body"]
         if not isinstance(body, str) or not body.strip():
             raise ExportError(f"action {index}: body must be a nonempty string")
-        if kind != "comment" and resource != "pull":
+        if kind == "reply" and resource != "pull":
             raise ExportError(f"action {index}: {kind} requires a PR target")
         method, endpoint = "POST", f"repos/{owner}/{repo}/issues/{number}/comments"
         if kind == "reply":
@@ -163,7 +163,8 @@ def apply_batch(filename, expected_target):
                 raise ExportError(f"action {index}: comment_id must be a positive integer")
             endpoint = f"repos/{owner}/{repo}/pulls/{number}/comments/{comment_id}/replies"
         elif kind == "description":
-            method, endpoint = "PATCH", f"repos/{owner}/{repo}/pulls/{number}"
+            api_resource = "pulls" if resource == "pull" else "issues"
+            method, endpoint = "PATCH", f"repos/{owner}/{repo}/{api_resource}/{number}"
         commands.append((kind, method, endpoint, body))
 
     # Finish local validation before the first write; never retry a mutation.
@@ -189,7 +190,7 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     parser = argparse.ArgumentParser(
         usage="ccc-gh {issue,pr} {list,view} [gh arguments] [--output PATH]\n       ccc-gh apply FILE --target URL",
-        description="Export GitHub context, or publish a reviewed JSON batch with apply FILE.",
+        description="Export GitHub context, or publish a reviewed JSON batch.",
         add_help=False, allow_abbrev=False,
     )
     parser.add_argument("--output", help="write to PATH, or - for stdout")

@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+"""Export GitHub context on the host for an agent to read from project files."""
+
+import argparse
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+from urllib.parse import urlencode, urlsplit
+
+
+class ExportError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class Repository:
+    host: str
+    owner: str
+    name: str
+
+    @property
+    def full_name(self):
+        return f"{self.owner}/{self.name}"
+
+    @property
+    def url(self):
+        return f"https://{self.host}/{self.full_name}"
+
+
+def repository(host, owner, name):
+    # These values become both API paths and local directory names.
+    if (
+        not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?", host)
+        or ".." in host
+        or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*", owner)
+        or not re.fullmatch(r"[A-Za-z0-9_.-]+", name)
+        or name in (".", "..")
+    ):
+        raise ExportError("invalid GitHub hostname or repository name")
+    return Repository(host.lower(), owner.lower(), name.lower())
+
+
+def split_url(value):
+    url = urlsplit(value)
+    if url.scheme != "https" or not url.netloc or url.netloc != url.hostname:
+        raise ExportError("expected an HTTPS GitHub URL without credentials or a port")
+    return url.netloc, url.path.strip("/").split("/")
+
+
+def parse_repo(value):
+    if "://" in value:
+        host, parts = split_url(value)
+    else:
+        parts = value.strip("/").split("/")
+        host = parts.pop(0) if len(parts) == 3 else os.environ.get("GH_HOST", "github.com")
+    if len(parts) != 2:
+        raise ExportError("--repo must be OWNER/REPO, HOST/OWNER/REPO, or a repository URL")
+    owner, name = parts
+    if name.endswith(".git"):
+        name = name[:-4]
+    return repository(host, owner, name)
+
+
+def gh_json(*args):
+    try:
+        result = subprocess.run(
+            ["gh", *args],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env={**os.environ, "GH_PROMPT_DISABLED": "1", "GH_PAGER": "cat"},
+        )
+    except FileNotFoundError:
+        raise ExportError("install GitHub CLI (gh) and run gh auth login on the host") from None
+    if result.returncode:
+        detail = result.stderr.strip() or f"exit status {result.returncode}"
+        raise ExportError(f"gh {args[0]} failed: {detail}")
+    try:
+        return json.loads(result.stdout)
+    except json.JSONDecodeError:
+        raise ExportError(f"gh {args[0]} returned invalid JSON; no snapshot was saved") from None
+
+
+def resolve_target(args):
+    repo = parse_repo(args.repo) if args.repo else None
+    item = getattr(args, "issue", None) or getattr(args, "pr", None)
+    number = None
+    if item:
+        if re.fullmatch(r"#?[1-9][0-9]*", item):
+            number = int(item.lstrip("#"))
+        else:
+            host, parts = split_url(item)
+            kind = "issues" if args.command == "get-issue" else "pull"
+            if len(parts) != 4 or parts[2] != kind or not re.fullmatch(r"[1-9][0-9]*", parts[3]):
+                raise ExportError(f"expected an item number or https://HOST/OWNER/REPO/{kind}/NUMBER")
+            url_repo = repository(host, parts[0], parts[1])
+            if repo and repo != url_repo:
+                raise ExportError("--repo conflicts with the repository in the item URL")
+            repo, number = url_repo, int(parts[3])
+    if repo is None:
+        # Honor gh's current/default repository selection, including GH_REPO.
+        info = gh_json("repo", "view", "--json", "url")
+        if not isinstance(info, dict) or not isinstance(info.get("url"), str):
+            raise ExportError("gh repo view did not return a repository URL; pass --repo")
+        repo = parse_repo(info["url"])
+    return repo, number
+
+
+def api(repo, endpoint, *, paginate=False, **params):
+    if paginate:
+        params["per_page"] = 100
+    path = f"repos/{repo.full_name}/{endpoint}"
+    if params:
+        path += "?" + urlencode(params)
+    args = ["api", "--hostname", repo.host, "--method", "GET", "--header", "Accept: application/vnd.github+json"]
+    if paginate:
+        args.extend(["--paginate", "--slurp"])
+    result = gh_json(*args, path)
+    if not paginate:
+        if not isinstance(result, dict):
+            raise ExportError(f"expected an object from {endpoint}")
+        return result
+    if not isinstance(result, list) or any(
+        not isinstance(page, list) or any(not isinstance(item, dict) for item in page)
+        for page in result
+    ):
+        raise ExportError(f"expected paginated arrays from {endpoint}")
+    return [item for page in result for item in page]
+
+
+def snapshot(args, repo, number):
+    if args.command == "list-issues":
+        items = api(repo, "issues", paginate=True, state=args.state)
+        # GitHub's issues REST endpoint includes PRs as well as issues.
+        data = {"filters": {"state": args.state}, "issues": [item for item in items if "pull_request" not in item]}
+        filename = f"issues-{args.state}.json"
+        source_url = f"{repo.url}/issues"
+    elif args.command == "get-issue":
+        issue = api(repo, f"issues/{number}")
+        if "pull_request" in issue:
+            raise ExportError(f"#{number} is a pull request; use get-pr --pr {number}")
+        data = {"issue": issue, "comments": api(repo, f"issues/{number}/comments", paginate=True)}
+        filename = f"issue-{number}.json"
+        source_url = f"{repo.url}/issues/{number}"
+    else:
+        data = {
+            "pull_request": api(repo, f"pulls/{number}"),
+            "comments": api(repo, f"issues/{number}/comments", paginate=True),
+            "reviews": api(repo, f"pulls/{number}/reviews", paginate=True),
+            "review_comments": api(repo, f"pulls/{number}/comments", paginate=True),
+        }
+        filename = f"pr-{number}.json"
+        source_url = f"{repo.url}/pull/{number}"
+    return {
+        "schema_version": 1,
+        "command": args.command,
+        "host": repo.host,
+        "repository": repo.full_name,
+        "source_url": source_url,
+        "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        **data,
+    }, filename
+
+
+def write_snapshot(path, content):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        # Same-directory rename is atomic, including when replacing a snapshot.
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, prefix=".snapshot-", delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(content)
+            # The capsule's node user can have a different UID from the host.
+            os.fchmod(stream.fileno(), 0o644)
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def parser():
+    result = argparse.ArgumentParser(description="Save GitHub JSON snapshots for a capsule using the host's gh login.")
+    commands = result.add_subparsers(dest="command", required=True)
+    for command, help_text in (
+        ("list-issues", "list issues, without fetching their comment bodies"),
+        ("get-issue", "fetch an issue and all its comments"),
+        ("get-pr", "fetch a PR, conversation comments, reviews, and inline comments"),
+    ):
+        child = commands.add_parser(command, help=help_text, description=help_text)
+        child.add_argument("--repo", help="[HOST/]OWNER/REPO or repository URL; defaults to gh's current repo")
+        child.add_argument("--output", metavar="PATH", help="write to PATH, or - for stdout; default: .capsule/github/HOST/OWNER/REPO/")
+        if command == "list-issues":
+            child.add_argument("--state", choices=("open", "closed", "all"), default="open")
+        else:
+            flag = "--issue" if command == "get-issue" else "--pr"
+            child.add_argument(flag, required=True, metavar="NUMBER_OR_URL")
+    return result
+
+
+def main(argv=None):
+    args = parser().parse_args(argv)
+    try:
+        repo, number = resolve_target(args)
+        data, filename = snapshot(args, repo, number)
+        content = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+        if args.output == "-":
+            sys.stdout.write(content)
+            return 0
+        if args.output:
+            path = Path(args.output).expanduser().absolute()
+        else:
+            directory = Path.cwd() / ".capsule" / "github"
+            directory.mkdir(parents=True, exist_ok=True)
+            # Keep generated context local without editing the project's .gitignore.
+            ignore = directory / ".gitignore"
+            if not ignore.exists():
+                ignore.write_text("*\n", encoding="utf-8")
+            path = directory / repo.host / repo.owner / repo.name / filename
+        write_snapshot(path, content)
+        print(path)
+        return 0
+    except (ExportError, OSError, ValueError) as error:
+        print(f"capsule-github: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

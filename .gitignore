@@ -2,3 +2,4 @@
 
 bin/ccc-identities.local.sh
 setup/*.sh
+__pycache__/

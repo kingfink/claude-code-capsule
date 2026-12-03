@@ -25,8 +25,16 @@ with (root / "calls.jsonl").open("a") as stream:
 key = " ".join(args[:2])
 if args[0] == "api":
     key = "api"
-    assert args[args.index("--method") + 1] == "GET"
-    assert "--paginate" in args and "--slurp" in args
+    method_index = args.index("--method")
+    method = args[method_index + 1]
+    if method == "GET":
+        assert "--paginate" in args and "--slurp" in args
+    else:
+        key = method + " " + args[method_index + 2]
+        assert args[args.index("--input") + 1] == "-"
+        assert args[args.index("--jq") + 1] == ".html_url"
+        with (root / "bodies.jsonl").open("a") as stream:
+            stream.write(json.dumps(json.load(sys.stdin)) + "\n")
 else:
     assert "--json" in args
 if key == os.environ.get("CCC_GH_TEST_FAIL"):
@@ -37,7 +45,7 @@ response = json.loads((root / "responses.json").read_text())[key]
 if key == "repo view":
     # Like gh repo view, use its positional selector, not GH_REPO.
     response = response[args[2] if len(args) == 5 else ""]
-print(json.dumps(response))
+print(response if key.startswith(("POST ", "PATCH ")) else json.dumps(response))
 '''
 
 
@@ -75,7 +83,6 @@ class GithubExportTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
         else:
             self.assertNotEqual(result.returncode, 0)
-            self.assertEqual(result.stdout, "")
         return result
 
     def calls(self):
@@ -141,6 +148,83 @@ class GithubExportTests(unittest.TestCase):
             with self.subTest(args=args):
                 self.run_cli(*args, success=False)
         self.assertEqual(self.calls(), [])
+
+    def write_batch(self, actions, target="https://github.com/acme/app/pull/14"):
+        filename = self.project / "review replies.json"
+        filename.write_text(json.dumps({"target": target, "actions": actions}), encoding="utf-8")
+        return str(filename)
+
+    def test_apply_publishes_all_actions_and_issue_comments(self):
+        body = '@reviewer\nFixed "quotes", `code`, $HOME, $(example), and café.\n'
+        actions = [
+            {"action": "comment", "body": body},
+            {"action": "reply", "comment_id": 42, "body": "Fixed inline."},
+            {"action": "description", "body": "Updated description."},
+        ]
+        endpoints = [
+            "POST repos/acme/app/issues/14/comments",
+            "POST repos/acme/app/pulls/14/comments/42/replies",
+            "PATCH repos/acme/app/pulls/14",
+        ]
+        urls = [f"https://git.acme.test/acme/app/pull/14#result-{i}" for i in range(3)]
+        self.responses.update(zip(endpoints, urls))
+        self.env["GH_REPO"] = "wrong/repository"
+        filename = self.write_batch(actions, "https://git.acme.test/acme/app/pull/14")
+        before = Path(filename).read_bytes()
+        result = self.run_cli("apply", filename)
+        self.assertEqual(result.stdout.splitlines(), [f"{i}/3 {action['action']}: {url}" for i, (action, url) in enumerate(zip(actions, urls), 1)])
+        for call, endpoint in zip(self.calls(), endpoints):
+            self.assertEqual(call[:6], ["api", "--hostname", "git.acme.test", "--method", *endpoint.split()])
+        self.assertEqual(Path(filename).read_bytes(), before)
+
+        self.responses["POST repos/acme/app/issues/12/comments"] = self.issue["url"] + "#issuecomment-99"
+        self.run_cli("apply", self.write_batch([actions[0]], self.issue["url"]))
+        self.assertEqual(self.calls()[-1][2:6], ["github.com", "--method", "POST", "repos/acme/app/issues/12/comments"])
+        bodies = [json.loads(line) for line in (self.root / "bodies.jsonl").read_text().splitlines()]
+        self.assertEqual(bodies, [{"body": action["body"]} for action in actions + [actions[0]]])
+
+    def test_apply_validates_whole_batch_before_calling_gh(self):
+        comment = {"action": "comment", "body": "Ready."}
+        invalid_actions = [
+            None, {}, {"action": "merge", "body": "No."},
+            {"action": "comment", "body": " "}, {"action": "comment", "body": 123},
+            {"action": "comment", "body": "Hi", "target": self.issue["url"]},
+            {"action": "reply", "body": "Hi"},
+            *[{"action": "reply", "body": "Hi", "comment_id": value} for value in (True, 0, -1, "42")],
+        ]
+        for action in invalid_actions:
+            with self.subTest(action=action):
+                result = self.run_cli("apply", self.write_batch([comment, action]), success=False)
+                self.assertIn("action 2:", result.stderr)
+        for target in (None, "14", self.pr["url"] + "#discussion_r42", "https://github.com/acme/app/pull/0", "https://user@github.com/acme/app/pull/14", "https://github.com/acme/../pull/14"):
+            with self.subTest(target=target):
+                self.run_cli("apply", self.write_batch([comment], target), success=False)
+        for action in ({"action": "reply", "body": "Hi", "comment_id": 42}, {"action": "description", "body": "Hi"}):
+            self.run_cli("apply", self.write_batch([comment, action], self.issue["url"]), success=False)
+        filename = Path(self.write_batch([]))
+        for batch in ("{", "[]", "{}", json.dumps({"target": self.pr["url"], "actions": []}), json.dumps({"target": self.pr["url"], "actions": {}})):
+            filename.write_text(batch)
+            self.run_cli("apply", str(filename), success=False)
+        self.run_cli("apply", success=False)
+        self.run_cli("apply", "missing.json", success=False)
+        self.assertEqual(self.calls(), [])
+
+    def test_apply_stops_after_failure_without_retrying(self):
+        actions = [
+            {"action": "comment", "body": "Posted."},
+            {"action": "reply", "comment_id": 42, "body": "Fails."},
+            {"action": "description", "body": "Must not publish."},
+        ]
+        url = self.pr["url"] + "#issuecomment-99"
+        self.responses["POST repos/acme/app/issues/14/comments"] = url
+        self.env["CCC_GH_TEST_FAIL"] = "POST repos/acme/app/pulls/14/comments/42/replies"
+        result = self.run_cli("apply", self.write_batch(actions), success=False)
+        self.assertEqual(result.stdout, f"1/3 comment: {url}\n")
+        self.assertIn("action 2 (reply) stopped: HTTP 403", result.stderr)
+        self.assertIn("1 action(s) confirmed successful", result.stderr)
+        self.assertIn("Check GitHub before retrying", result.stderr)
+        self.assertIn("Do not rerun the unchanged batch", result.stderr)
+        self.assertEqual(len(self.calls()), 2)
 
     @unittest.skipUnless(shutil.which("zsh"), "zsh is required for the shell wrapper test")
     def test_shell_helper_works_after_changing_directories(self):

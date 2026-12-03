@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Save approved gh commands as local JSON, adding inline comments to PR views."""
+"""Export GitHub context and publish reviewed JSON batches through host-side gh."""
 
 import argparse
 from datetime import datetime, timezone
@@ -26,10 +26,11 @@ class ExportError(Exception):
     pass
 
 
-def gh(*args):
+def gh(*args, input_text=None):
     try:
         result = subprocess.run(
-            ["gh", *args], stdin=subprocess.DEVNULL, capture_output=True,
+            ["gh", *args], input=input_text,
+            stdin=subprocess.DEVNULL if input_text is None else None, capture_output=True,
             text=True, encoding="utf-8",
             env={**os.environ, "GH_PROMPT_DISABLED": "1", "GH_PAGER": "cat"},
         )
@@ -48,7 +49,7 @@ def gh_json(*args):
 
 
 def repo_location(source_url):
-    # Parse gh's resolved URL, never the user's URL, branch, or repo arguments.
+    # Validate URL components before using them in paths or API calls.
     if not isinstance(source_url, str):
         raise ExportError("gh did not return a source URL")
     url = urlsplit(source_url)
@@ -120,11 +121,69 @@ def write_snapshot(path, content):
             temporary.unlink(missing_ok=True)
 
 
+def apply_batch(filename):
+    batch = json.loads(Path(filename).expanduser().read_text(encoding="utf-8"))
+    if not isinstance(batch, dict) or set(batch) != {"target", "actions"}:
+        raise ExportError("batch must contain exactly target and actions")
+    target = batch["target"]
+    match = re.fullmatch(
+        r"https://[A-Za-z0-9][A-Za-z0-9.-]*/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(pull|issues)/([1-9][0-9]*)/?",
+        target,
+    ) if isinstance(target, str) else None
+    if not match:
+        raise ExportError("target must be a full HTTPS PR or issue URL without a query or fragment")
+    host, owner, repo = repo_location(target)
+    resource, number = match.groups()
+    actions = batch["actions"]
+    if not isinstance(actions, list) or not actions:
+        raise ExportError("actions must be a nonempty list")
+    commands = []
+    for index, action in enumerate(actions, 1):
+        if not isinstance(action, dict) or action.get("action") not in ("comment", "reply", "description"):
+            raise ExportError(f"action {index}: expected comment, reply, or description")
+        kind = action["action"]
+        fields = {"action", "body", "comment_id"} if kind == "reply" else {"action", "body"}
+        if set(action) != fields:
+            raise ExportError(f"action {index}: expected fields {', '.join(sorted(fields))}")
+        body = action["body"]
+        if not isinstance(body, str) or not body.strip():
+            raise ExportError(f"action {index}: body must be a nonempty string")
+        if kind != "comment" and resource != "pull":
+            raise ExportError(f"action {index}: {kind} requires a PR target")
+        method, endpoint = "POST", f"repos/{owner}/{repo}/issues/{number}/comments"
+        if kind == "reply":
+            comment_id = action["comment_id"]
+            if type(comment_id) is not int or comment_id < 1:
+                raise ExportError(f"action {index}: comment_id must be a positive integer")
+            endpoint = f"repos/{owner}/{repo}/pulls/{number}/comments/{comment_id}/replies"
+        elif kind == "description":
+            method, endpoint = "PATCH", f"repos/{owner}/{repo}/pulls/{number}"
+        commands.append((kind, method, endpoint, body))
+
+    # Finish local validation before the first write; never retry a mutation.
+    for index, (kind, method, endpoint, body) in enumerate(commands, 1):
+        try:
+            url = gh(
+                "api", "--hostname", host, "--method", method, endpoint,
+                "--input", "-", "--jq", ".html_url",
+                input_text=json.dumps({"body": body}),
+            ).strip()
+            if not url.startswith("https://"):
+                raise ExportError("GitHub did not return a result URL")
+        except (ExportError, OSError, KeyboardInterrupt) as error:
+            raise ExportError(
+                f"action {index} ({kind}) stopped: {error}. {index - 1} action(s) confirmed successful. "
+                "Check GitHub before retrying; this action may have been published. "
+                "Do not rerun the unchanged batch."
+            ) from None
+        print(f"{index}/{len(commands)} {kind}: {url}", flush=True)
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     parser = argparse.ArgumentParser(
-        usage="ccc-gh {issue,pr} {list,view} [gh arguments] [--output PATH]",
-        description="Save gh JSON in .capsule/github/. PR views also include inline review comments.",
+        usage="ccc-gh {issue,pr} {list,view} [gh arguments] [--output PATH]\n       ccc-gh apply FILE",
+        description="Export GitHub context, or publish a reviewed JSON batch with apply FILE.",
         add_help=False, allow_abbrev=False,
     )
     parser.add_argument("--output", help="write to PATH, or - for stdout")
@@ -138,9 +197,17 @@ def main(argv=None):
         parser.print_help()
         return 0
     try:
+        if argv[0] == "apply":
+            apply_parser = argparse.ArgumentParser(
+                prog="ccc-gh apply", description="Publish a reviewed JSON batch immediately; no confirmation or retries.",
+                allow_abbrev=False,
+            )
+            apply_parser.add_argument("file", help="JSON file containing target and actions; see README for the format")
+            apply_batch(apply_parser.parse_args(argv[1:]).file)
+            return 0
         pair = tuple(argv[:2])
         if pair not in FIELDS:
-            raise ExportError("supported commands: issue list, issue view, pr list, pr view")
+            raise ExportError("supported commands: issue list, issue view, pr list, pr view, apply")
         options, forwarded = parser.parse_known_args(argv[2:])
         if options.d:
             forwarded.insert(0, "-d")
